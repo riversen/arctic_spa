@@ -51,6 +51,16 @@ class ArcticSpaCoordinator(DataUpdateCoordinator[SpaStatus]):
         self.filter_last_tags: dict[int, str] = {1: "", 2: ""}
         self.filter_lifespan_days: int = 180  # updated by the lifespan select entity
 
+    @property
+    def spa_available(self) -> bool:
+        """Whether entities should show data, tolerating brief reconnects.
+
+        Entities use this rather than status.connected so a few seconds of
+        reconnect doesn't blank the whole dashboard. binary_sensor "Connected"
+        deliberately reports the raw link state instead.
+        """
+        return self.client.available
+
     @callback
     def _on_state_change(self) -> None:
         self.async_set_updated_data(self.client.status)

@@ -40,7 +40,7 @@ class _BaseButton(CoordinatorEntity[ArcticSpaCoordinator], ButtonEntity):
         return (
             super().available
             and self.coordinator.data is not None
-            and self.coordinator.data.connected
+            and self.coordinator.spa_available
         )
 
 
