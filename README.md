@@ -1,86 +1,113 @@
-# Arctic Spa Integration for Home Assistant
+# Arctic Spa for Home Assistant
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 
-Home Assistant integration for Arctic Spas hot tubs with WiFi connectivity (2020+ models with Yoctub protocol).
+Local control of an Arctic Spas hot tub running the current YOC 3.x firmware. It
+talks straight to the spa over its WebSocket API on your LAN, so there is no
+cloud account, no CloudKit, and no dependency on the internet being up.
 
-## Features
+## Firmware note
 
-- **Climate Control**: Set and monitor water temperature (°C or °F)
-- **Pump Control**: Control pumps 1-3 (Off/Low/High)
-- **Blower Control**: Control blower (Off/Low/High)
-- **Lights**: Toggle spa lights on/off
-- **Spa Boost**: Enable/disable boost mode
-- **Onzen**: Enable/disable Onzen sanitization
-- **Sensors**:
-  - Current water temperature
-  - Target temperature
-  - Heater status (Idle/Warming Up/Heating/Cooling Down)
-  - Filter status
-  - pH level (if equipped)
-  - ORP/Chlorine level (if equipped)
-- **Binary Sensors**:
-  - Heater active
-  - Connection status
-  - Boost active
-  - Onzen active
-  - Economy mode
+Around firmware 3.1.x, Arctic Spas dropped the old BlueFalls/Yoctub protocol
+(UDP discovery on 12122, protobuf over TCP on 12121) and switched to a JSON
+WebSocket API on port 8765. That is the same API the spa's built-in web page
+(the "Customer Portal" at `http://<spa-ip>/`) uses. This integration speaks that
+newer API. If your spa is still on 1.x or 2.x firmware, use the older `1.x`
+release of this integration instead.
 
 ## Requirements
 
-- Arctic Spa with WiFi module (2020+ models)
-- Spa connected to your local network
-- Home Assistant 2023.1.0 or newer
+- An Arctic Spas hot tub on firmware YOC 3.x or newer. Quick way to check: open
+  `http://<spa-ip>/` in a browser. If you get a web control page showing a live
+  temperature, you are on the new firmware.
+- The spa reachable on your network on TCP port 8765.
+- Home Assistant 2024.5 or newer.
 
-## Installation
+There is nothing extra to install. The integration talks over aiohttp, which
+already ships with Home Assistant.
 
-### HACS (Recommended)
+## What you get
 
-1. Open HACS in Home Assistant
-2. Click the three dots in the top right corner
-3. Select "Custom repositories"
-4. Add this repository URL and select "Integration" as the category
-5. Click "Add"
-6. Search for "Arctic Spa" and install
-7. Restart Home Assistant
+Entities are only created for hardware the spa actually reports, so you will not
+see a blower control if you do not have a blower.
 
-### Manual Installation
+- Climate: water temperature, using the spa's own minimum and maximum limits,
+  with a live heating or idle indicator.
+- Switches: lights, pumps 2 through 5, blowers, filter boost, SpaBoy boost,
+  Onzen, bubbles (SDS), YESS, fogger, and "stop filtering above setpoint + 3".
+- Selects: pump 1 speed, blower speed, light pattern, chlorine level, and filter
+  replacement frequency.
+- Numbers: filter frequency and duration, chlorine (ORP) target, pH target, and
+  SpaBoy hours per day.
+- Light: RGB cabinet lights with brightness. Off by default; turn it on if you
+  want color control alongside the plain lights switch.
+- Buttons: pH boost, ozone peak 1 and 2, and system reset.
+- Dates: an installed date per filter cartridge that resets itself when you swap
+  a cartridge, which it notices from the cartridge's RFID tag.
+- Sensors: water, target, and heater temperature, heat cycle, heater and filter
+  status, power and cumulative energy, current draw, pH, ORP, pH and ORP status
+  bands, SpaBoy cell temperature, voltages, currents and life, firmware
+  versions, serial number, and error and alarm text.
+- Binary sensors: heater active, connection state, filter boost, economy, ozone,
+  fan, per-pump and per-blower running, filter installed, error, and alarm.
 
-1. Download the `arctic_spa` folder from this repository
-2. Copy it to your `custom_components` folder in Home Assistant
-3. Restart Home Assistant
+## Installing
 
-## Configuration
+### HACS
 
-1. Go to Settings → Devices & Services
-2. Click "Add Integration"
-3. Search for "Arctic Spa"
-4. Enter your spa's IP address
-5. Select temperature unit (Celsius or Fahrenheit)
+1. In HACS, open the three-dot menu and choose Custom repositories.
+2. Add `https://github.com/riversen/arctic_spa` as an Integration.
+3. Install Arctic Spa, then restart Home Assistant.
 
-## Protocol Details
+### Manually
 
-This integration uses the BlueFalls/Yoctub protocol:
-- UDP discovery on port 12122
-- TCP communication on port 12121
-- Protobuf-encoded messages
+Copy `custom_components/arctic_spa/` into your Home Assistant
+`config/custom_components/` folder and restart.
 
-## Troubleshooting
+## Setting it up
 
-### Cannot Connect
-- Ensure your spa is powered on
-- Check that the spa is connected to your WiFi network
-- Try pinging the spa's IP address
-- Make sure no other app is connected to the spa (only one connection allowed)
+1. Go to Settings, then Devices & Services, and add the Arctic Spa integration.
+2. Enter the spa's local IP address.
+3. Pick a temperature display unit, and an entity name prefix if you want one.
 
-### Commands Not Working
-- The spa requires a UDP wake-up before responding to TCP commands
-- This integration handles this automatically, but network firewalls may block UDP
+While you are in the router, give the spa a fixed address. The integration
+connects by IP, so a DHCP reservation keeps it from wandering off after a lease
+renewal.
+
+## How it talks to the spa
+
+The client opens `ws://<spa-ip>:8765/` and sends `{"query": 0}` to ask for a
+full state dump. After that the spa streams JSON frames shaped like
+`{"topic": "live", "data": {...}}` about twice a second. The topics are `live`,
+`sett`, `const`, `error`, `status`, and `update-status`. Commands go back on the
+same socket as plain JSON, for example `{"setTSP": 102}` to set the temperature
+or `{"P1next": 1}` to move pump 1 to its next speed.
+
+If the connection drops, the client backs off (5, 10, 30, 60, then 120 seconds)
+and reconnects, and it forces a reconnect if it has not heard anything for 90
+seconds. Entities go unavailable while the link is down, apart from the Connected
+sensor, which is the one thing you want to still be able to read at that point.
+
+## If something is not working
+
+- It will not connect. Open `http://<spa-ip>/` in a browser. If the portal loads
+  and shows a temperature, the WebSocket API is up, so check that nothing between
+  Home Assistant and the spa is blocking TCP 8765.
+- The official app says the spa is disconnected. That is a cloud-side status and
+  is separate from this integration. After a firmware update the spa sometimes
+  needs re-registering through the official app's Bluetooth setup flow. Local
+  control on 8765 works either way.
+- An accessory you own is missing. Entities are gated on the spa's config flags,
+  which arrive with the first settings frame shortly after connecting. Reload the
+  integration if something did not show up.
+
+## Where this came from
+
+The protocol was worked out from the spa's own Customer Portal. The 3.x WebSocket
+support builds on two community integrations,
+[rgerrans/arctic_spa](https://github.com/rgerrans/arctic_spa) and
+[jkol/ha-arctic-spas](https://github.com/jkol/ha-arctic-spas).
 
 ## License
 
-MIT License
-
-## Credits
-
-Protocol reverse-engineered from the Arctic Spas Android app.
+MIT

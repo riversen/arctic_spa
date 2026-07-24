@@ -4,8 +4,9 @@
   "codeowners": ["@riversen"],
   "config_flow": true,
   "documentation": "https://github.com/riversen/arctic_spa",
-  "iot_class": "local_polling",
+  "integration_type": "device",
+  "iot_class": "local_push",
   "issue_tracker": "https://github.com/riversen/arctic_spa/issues",
   "requirements": [],
-  "version": "1.0.0"
+  "version": "2.0.0"
 }
