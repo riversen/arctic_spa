@@ -42,7 +42,7 @@ class _BaseNumber(CoordinatorEntity[ArcticSpaCoordinator], NumberEntity):
         return (
             super().available
             and self.coordinator.data is not None
-            and self.coordinator.data.connected
+            and self.coordinator.spa_available
         )
 
 

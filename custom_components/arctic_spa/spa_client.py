@@ -137,8 +137,19 @@ _LOGGER = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 10        # seconds to establish the WebSocket
 WS_HEARTBEAT = 30.0         # aiohttp WS ping interval (detects dead TCP links)
-RECEIVE_TIMEOUT = 90.0      # no frame in this long forces a reconnect
+# The spa publishes on change and can sit quiet for minutes when nothing is
+# happening. aiohttp answers pings internally, so the pongs that prove the link
+# is alive never reach ws.receive() and never reset this timer. Keep it well
+# above KEEPALIVE_INTERVAL or an idle but perfectly healthy link gets torn down.
+RECEIVE_TIMEOUT = 180.0
+# Poll the spa with the same {"query": 0} its own web portal uses. This refreshes
+# state and proves the spa is still answering, on a cycle short enough that
+# RECEIVE_TIMEOUT only ever fires when the spa has genuinely gone mute.
+KEEPALIVE_INTERVAL = 45.0
 RECONNECT_DELAYS = (5, 10, 30, 60, 120)  # exponential backoff between attempts
+# Short drops happen, especially over wifi. Ride through a quick reconnect and
+# only report entities unavailable once the link has stayed down this long.
+AVAILABILITY_GRACE = 90.0
 # Longest gap between live frames we still count toward the energy total. A gap
 # larger than this means the link dropped, so we skip it rather than crediting
 # the whole outage at the current power level.
@@ -395,8 +406,10 @@ class ArcticSpaClient:
         self._status = SpaStatus()
         self._send_lock = asyncio.Lock()
         self._task: Optional[asyncio.Task] = None
+        self._keepalive_task: Optional[asyncio.Task] = None
         self._running = False
         self._reconnect_attempt = 0
+        self._disconnected_since: Optional[float] = None
         self._state_callbacks: list[Callable[[], None]] = []
 
     @property
@@ -406,6 +419,22 @@ class ArcticSpaClient:
     @property
     def connected(self) -> bool:
         return self._status.connected and self._ws is not None and not self._ws.closed
+
+    @property
+    def available(self) -> bool:
+        """Whether entities should still show data.
+
+        Deliberately more forgiving than `connected`. A reconnect takes a few
+        seconds, and blanking every entity for that long each time is worse
+        than briefly showing the last known reading. Only report unavailable
+        once the link has been down for AVAILABILITY_GRACE seconds.
+        """
+        if self._status.connected:
+            return True
+        if self._status.last_update is None or self._disconnected_since is None:
+            # Never had a reading, so there is nothing worth holding on to.
+            return False
+        return (time.monotonic() - self._disconnected_since) < AVAILABILITY_GRACE
 
     def register_state_callback(self, callback: Callable[[], None]) -> None:
         if callback not in self._state_callbacks:
@@ -443,9 +472,28 @@ class ArcticSpaClient:
             self._task = None
         await self._close_ws()
 
-    async def _close_ws(self) -> None:
-        ws, self._ws = self._ws, None
+    async def _keepalive_loop(self) -> None:
+        """Ask the spa for a refresh periodically so the link never looks idle."""
+        while True:
+            await asyncio.sleep(KEEPALIVE_INTERVAL)
+            ws = self._ws
+            if ws is None or ws.closed:
+                return
+            if not await self._send(BOOTSTRAP_QUERY):
+                return
+
+    def _mark_disconnected(self) -> None:
+        """Record the moment the link went down, for the availability grace."""
+        if self._status.connected or self._disconnected_since is None:
+            self._disconnected_since = time.monotonic()
         self._status.connected = False
+
+    async def _close_ws(self) -> None:
+        task, self._keepalive_task = self._keepalive_task, None
+        if task is not None and not task.done():
+            task.cancel()
+        ws, self._ws = self._ws, None
+        self._mark_disconnected()
         if ws is not None and not ws.closed:
             try:
                 await ws.close()
@@ -476,6 +524,7 @@ class ArcticSpaClient:
             return False
 
         self._status.connected = True
+        self._disconnected_since = None
         try:
             await self._ws.send_json(BOOTSTRAP_QUERY)
         except Exception as err:
@@ -483,6 +532,7 @@ class ArcticSpaClient:
             await self._close_ws()
             return False
 
+        self._keepalive_task = asyncio.create_task(self._keepalive_loop())
         _LOGGER.info("Connected to spa WebSocket %s", self._url)
         self._notify()
         return True
@@ -499,6 +549,7 @@ class ArcticSpaClient:
             if self._ws is None or self._ws.closed:
                 if not await self._connect_once():
                     await self._backoff_sleep()
+                    self._notify()  # so entities drop out once the grace expires
                     continue
                 self._reconnect_attempt = 0
 
@@ -509,14 +560,16 @@ class ArcticSpaClient:
             except Exception as err:  # pragma: no cover
                 _LOGGER.warning("Spa WS listener error: %s", err)
 
-            # Link dropped. Mark unavailable and notify so entities update promptly.
-            was_connected = self._status.connected
-            self._status.connected = False
-            if was_connected:
-                self._notify()
+            # Link dropped. Entities keep their last reading until the grace
+            # period in `available` runs out, so a quick reconnect is invisible.
+            self._mark_disconnected()
+            self._notify()
             await self._close_ws()
             if self._running:
                 await self._backoff_sleep()
+                # Notify again after the wait so entities re-evaluate; this is
+                # what actually flips them unavailable once the grace expires.
+                self._notify()
 
     async def _receive_loop(self) -> None:
         ws = self._ws

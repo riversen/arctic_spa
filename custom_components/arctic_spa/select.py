@@ -64,7 +64,7 @@ class _BaseSelect(CoordinatorEntity[ArcticSpaCoordinator], SelectEntity):
         return (
             super().available
             and self.coordinator.data is not None
-            and self.coordinator.data.connected
+            and self.coordinator.spa_available
         )
 
 
